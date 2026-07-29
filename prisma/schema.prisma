@@ -1,0 +1,197 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum SourceType {
+  RSS
+  GOVERNMENT
+  CORPORATE_NEWSROOM
+}
+
+model Publication {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  homepageUrl String?
+  createdAt   DateTime @default(now())
+
+  sources  Source[]
+  articles Article[]
+}
+
+model Source {
+  id                String      @id @default(cuid())
+  name              String
+  type              SourceType  @default(RSS)
+  feedUrl           String      @unique
+  publicationId     String
+  publication       Publication @relation(fields: [publicationId], references: [id])
+  defaultCategoryId String?
+  defaultCategory   Category?   @relation(fields: [defaultCategoryId], references: [id])
+  pollIntervalMins  Int         @default(30)
+  active            Boolean     @default(true)
+  lastPolledAt      DateTime?
+  lastSuccessAt     DateTime?
+  lastErrorAt       DateTime?
+  lastErrorMessage  String?
+  createdAt         DateTime    @default(now())
+
+  articles Article[]
+
+  @@index([active])
+}
+
+// ---------- Dimension 1: Category (technology domain / sector) ----------
+model Category {
+  id       String     @id @default(cuid())
+  slug     String     @unique
+  label    String
+  parentId String?
+  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryHierarchy")
+
+  articleCategories ArticleCategory[]
+  sources           Source[]
+
+  @@index([parentId])
+}
+
+// ---------- Dimension 2: Event Type (what happened / market action) ----------
+model EventType {
+  id    String @id @default(cuid())
+  slug  String @unique
+  label String
+
+  articleEventTypes ArticleEventType[]
+}
+
+// ---------- Dimension 3: Geography ----------
+model Region {
+  id    String @id @default(cuid())
+  slug  String @unique
+  label String
+
+  countries Country[]
+  articles  Article[]
+}
+
+model Country {
+  id       String   @id @default(cuid())
+  slug     String   @unique
+  label    String
+  aliases  String[]
+  regionId String
+  region   Region   @relation(fields: [regionId], references: [id])
+
+  articleCountries ArticleCountry[]
+
+  @@index([regionId])
+}
+
+// ---------- Dimension 4: Tag (flexible entities/context) ----------
+model Tag {
+  id      String   @id @default(cuid())
+  type    String // "company" | "person" | "technology" | "product" | "platform" | "organization" | "initiative" | "other" — free string, new kinds need no migration
+  name    String
+  slug    String   @unique
+  aliases String[]
+
+  articleTags ArticleTag[]
+
+  @@index([type])
+  @@index([name])
+}
+
+// ---------- Core Article record ----------
+model Article {
+  id              String   @id @default(cuid())
+  title           String
+  url             String   @unique
+  normalizedTitle String
+  summary         String?
+  language        String   @default("en")
+  publishedAt     DateTime
+  collectedAt     DateTime @default(now())
+
+  sourceId      String
+  source        Source      @relation(fields: [sourceId], references: [id])
+  publicationId String
+  publication   Publication @relation(fields: [publicationId], references: [id])
+
+  regionId String?
+  region   Region? @relation(fields: [regionId], references: [id])
+
+  contentHash   String
+  duplicateOfId String?
+  duplicateOf   Article?  @relation("Duplicates", fields: [duplicateOfId], references: [id])
+  duplicates    Article[] @relation("Duplicates")
+
+  searchVector Unsupported("tsvector")?
+
+  articleCategories  ArticleCategory[]
+  articleEventTypes  ArticleEventType[]
+  articleCountries   ArticleCountry[]
+  articleTags        ArticleTag[]
+  savedBy            SavedArticle[]
+
+  @@index([publishedAt])
+  @@index([contentHash])
+  @@index([duplicateOfId])
+  @@index([regionId])
+  @@index([sourceId])
+  @@index([normalizedTitle])
+}
+
+model ArticleCategory {
+  articleId  String
+  categoryId String
+  article    Article  @relation(fields: [articleId], references: [id])
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  @@id([articleId, categoryId])
+  @@index([categoryId])
+}
+
+model ArticleEventType {
+  articleId   String
+  eventTypeId String
+  article     Article   @relation(fields: [articleId], references: [id])
+  eventType   EventType @relation(fields: [eventTypeId], references: [id])
+
+  @@id([articleId, eventTypeId])
+  @@index([eventTypeId])
+}
+
+model ArticleCountry {
+  articleId String
+  countryId String
+  matchedAs String
+  article   Article @relation(fields: [articleId], references: [id])
+  country   Country @relation(fields: [countryId], references: [id])
+
+  @@id([articleId, countryId])
+  @@index([countryId])
+}
+
+model ArticleTag {
+  articleId String
+  tagId     String
+  matchedAs String
+  article   Article @relation(fields: [articleId], references: [id])
+  tag       Tag     @relation(fields: [tagId], references: [id])
+
+  @@id([articleId, tagId])
+  @@index([tagId])
+}
+
+model SavedArticle {
+  id        String   @id @default(cuid())
+  articleId String   @unique
+  article   Article  @relation(fields: [articleId], references: [id])
+  savedAt   DateTime @default(now())
+  note      String?
+}
