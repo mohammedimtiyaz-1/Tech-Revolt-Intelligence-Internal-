@@ -6,6 +6,12 @@ import { RelatedSources } from "@/components/detail/RelatedSources";
 import { SaveButton } from "@/components/detail/SaveButton";
 import { timeAgo } from "@/lib/timeAgo";
 
+type DetailArticle = NonNullable<Awaited<ReturnType<typeof getArticleById>>>;
+type CategoryLink = DetailArticle["articleCategories"][number];
+type EventTypeLink = DetailArticle["articleEventTypes"][number];
+type CountryLink = DetailArticle["articleCountries"][number];
+type TagLink = DetailArticle["articleTags"][number];
+
 export default async function ArticleDetailPage({
   params,
 }: {
@@ -41,22 +47,22 @@ export default async function ArticleDetailPage({
               {article.region.label}
             </Chip>
           ) : null}
-          {article.articleCategories.map(({ category }) => (
+          {article.articleCategories.map(({ category }: CategoryLink) => (
             <Chip key={category.id} variant="category" href={`/categories/${category.slug}`}>
               {category.label}
             </Chip>
           ))}
-          {article.articleEventTypes.map(({ eventType }) => (
+          {article.articleEventTypes.map(({ eventType }: EventTypeLink) => (
             <Chip key={eventType.id} variant="eventType" href={`/event-types/${eventType.slug}`}>
               {eventType.label}
             </Chip>
           ))}
-          {article.articleCountries.map(({ country }) => (
+          {article.articleCountries.map(({ country }: CountryLink) => (
             <Chip key={country.id} variant="region" href={`/regions/${country.slug}`}>
               {country.label}
             </Chip>
           ))}
-          {article.articleTags.map(({ tag }) => (
+          {article.articleTags.map(({ tag }: TagLink) => (
             <Chip
               key={tag.id}
               variant="tag"

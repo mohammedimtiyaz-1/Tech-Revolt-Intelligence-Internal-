@@ -8,6 +8,23 @@ import { matchEventTypeSlugs } from "@/lib/eventTypeRules";
 
 const parser = new Parser();
 
+export type PollRunResult = {
+  activeSources: number;
+  polledSources: number;
+  successfulSources: number;
+  failedSources: number;
+  createdArticles: number;
+  skippedArticles: number;
+  itemErrors: number;
+};
+
+type PollSourceResult = {
+  createdArticles: number;
+  skippedArticles: number;
+  itemErrors: number;
+  failed: boolean;
+};
+
 function parsePublishedAt(item: Parser.Item): Date {
   const raw = item.isoDate ?? item.pubDate;
   if (!raw) return new Date();
@@ -25,7 +42,7 @@ async function ingestItem(item: Parser.Item, source: {
   publicationId: string;
   defaultCategoryId: string | null;
 }) {
-  if (!item.link || !item.title) return;
+  if (!item.link || !item.title) return false;
 
   const url = canonicalizeUrl(item.link);
   const publishedAt = parsePublishedAt(item);
@@ -33,7 +50,7 @@ async function ingestItem(item: Parser.Item, source: {
   const text = `${item.title} ${summary ?? ""}`;
 
   const existing = await prisma.article.findUnique({ where: { url }, select: { id: true } });
-  if (existing) return; // already collected, nothing to do
+  if (existing) return false; // already collected, nothing to do
 
   const dup = await resolveDuplicate(item.title, publishedAt);
 
@@ -94,6 +111,8 @@ async function ingestItem(item: Parser.Item, source: {
   if (dup.displacedCanonicalId) {
     await repointClusterToNewCanonical(dup.displacedCanonicalId, created.id);
   }
+
+  return true;
 }
 
 export async function pollSource(source: {
@@ -101,13 +120,21 @@ export async function pollSource(source: {
   feedUrl: string;
   publicationId: string;
   defaultCategoryId: string | null;
-}) {
+}): Promise<PollSourceResult> {
+  let createdArticles = 0;
+  let skippedArticles = 0;
+  let itemErrors = 0;
   try {
     const feed = await parser.parseURL(source.feedUrl);
     for (const item of feed.items) {
       try {
-        await ingestItem(item, source);
+        if (await ingestItem(item, source)) {
+          createdArticles++;
+        } else {
+          skippedArticles++;
+        }
       } catch (err) {
+        itemErrors++;
         console.error(`[worker] failed to ingest item from ${source.feedUrl}:`, err);
       }
     }
@@ -115,6 +142,7 @@ export async function pollSource(source: {
       where: { id: source.id },
       data: { lastPolledAt: new Date(), lastSuccessAt: new Date(), lastErrorMessage: null },
     });
+    return { createdArticles, skippedArticles, itemErrors, failed: false };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[worker] failed to poll ${source.feedUrl}:`, message);
@@ -122,10 +150,11 @@ export async function pollSource(source: {
       where: { id: source.id },
       data: { lastPolledAt: new Date(), lastErrorAt: new Date(), lastErrorMessage: message },
     });
+    return { createdArticles, skippedArticles, itemErrors, failed: true };
   }
 }
 
-export async function pollDueSources(options: { force?: boolean } = {}) {
+export async function pollDueSources(options: { force?: boolean } = {}): Promise<PollRunResult> {
   const sources = await prisma.source.findMany({
     where: { active: true },
     select: { id: true, feedUrl: true, publicationId: true, defaultCategoryId: true, lastPolledAt: true, pollIntervalMins: true },
@@ -139,9 +168,27 @@ export async function pollDueSources(options: { force?: boolean } = {}) {
   });
 
   console.log(`[worker] polling ${due.length}/${sources.length} due sources...`);
+  const result: PollRunResult = {
+    activeSources: sources.length,
+    polledSources: due.length,
+    successfulSources: 0,
+    failedSources: 0,
+    createdArticles: 0,
+    skippedArticles: 0,
+    itemErrors: 0,
+  };
   for (const source of due) {
     console.log(`[worker] polling ${source.feedUrl}`);
-    await pollSource(source);
+    const sourceResult = await pollSource(source);
+    result.createdArticles += sourceResult.createdArticles;
+    result.skippedArticles += sourceResult.skippedArticles;
+    result.itemErrors += sourceResult.itemErrors;
+    if (sourceResult.failed) {
+      result.failedSources++;
+    } else {
+      result.successfulSources++;
+    }
   }
-  console.log(`[worker] poll cycle complete.`);
+  console.log("[worker] poll cycle complete:", result);
+  return result;
 }

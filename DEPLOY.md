@@ -1,87 +1,41 @@
-# Deploying to Railway
+# Deploying to Vercel and Neon
 
-This repo runs as two Railway services (web + worker) sharing one Postgres
-database. `railway.json` at the repo root holds the defaults for the **web**
-service; the **worker** service overrides them per the steps below.
+## One-time setup
 
-## 1. Prerequisites
+1. Create a dedicated Vercel project from this GitHub repository. Enable the Vercel Git integration, set `main` as the production branch, and enable Deployment Protection for the Vercel team.
+2. In the Vercel Marketplace, install the Neon native integration and create a Neon Postgres project in a nearby region. Connect it to the Vercel project for Production and Preview environments.
+3. In the integration's advanced settings, enable **Create a database branch for deployment: Preview**. This injects an isolated pooled `DATABASE_URL` into every preview deployment.
+4. Add a long random `CRON_SECRET` to the Vercel **Production** environment. Vercel Cron uses it to authenticate `/api/cron/poll`.
+5. Run the initial production migration and seed exactly once with the production Neon connection string:
 
-- A Railway account (railway.app) and the repo pushed to a GitHub repository
-  you control (Railway deploys from GitHub).
-- Local git is already initialized in this repo (`git log` to confirm).
-  Push it to GitHub yourself, e.g.:
-  ```bash
-  git remote add origin <your-github-repo-url>
-  git push -u origin main
-  ```
+   ```bash
+   npx prisma migrate deploy
+   npx prisma db seed
+   ```
 
-## 2. Create the project and database
+   The migration installs `pg_trgm` and creates the generated search vector and indexes used by the article search implementation.
 
-1. On railway.app: **New Project → Deploy from GitHub repo**, pick this repo.
-   Railway creates one service from it — this becomes the **web** service.
-2. In the same project, **+ New → Database → Add PostgreSQL**. Railway
-   provisions a Postgres instance and exposes a `DATABASE_URL` reference
-   variable other services can point to.
+## Deployments
 
-## 3. Configure the web service
+`vercel.json` runs `prisma migrate deploy` before the Next.js build. This is safe because every Vercel preview has an isolated Neon branch and Prisma only applies committed migrations. Production runs against the protected Neon primary branch.
 
-Settings tab of the service Railway created in step 2:
+- Push a feature branch and open a pull request to get a protected Vercel preview and a matching Neon branch.
+- Merge an approved pull request to `main` to deploy production.
+- Vercel invokes `/api/cron/poll` at 08:00 UTC each day. Cron only runs on production deployments.
 
-- **Variables** → add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
-  (references the Postgres service's connection string).
-- Leave **Build**/**Deploy** settings as-is — `railway.json` already sets:
-  - `preDeployCommand`: `npx prisma migrate deploy` (applies migrations,
-    including the `pg_trgm`/tsvector search-index migration, on every deploy)
-  - `startCommand`: `npm run start`
-  - `healthcheckPath`: `/api/health`
-- Deploy. First deploy will run migrations against the fresh database —
-  tables will exist but be empty until you seed and run the worker once.
+## Required environment variables
 
-## 4. Add the worker service
+| Variable | Where | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | Neon Vercel integration | Pooled Postgres connection for the app. |
+| `CRON_SECRET` | Vercel Production | Authenticates Vercel Cron requests. |
+| `NEON_CI_DATABASE_URL` | GitHub Actions secret | Disposable database used by migration checks. |
 
-1. In the same Railway project: **+ New → GitHub Repo**, select this same
-   repo again — this creates a **second** service from the same codebase.
-2. In its **Settings** tab:
-   - **Variables** → add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (same
-     reference as the web service).
-   - **Deploy → Start Command** → override to `npm run worker:prod`
-     (this runs `worker/index.ts` on its own node-cron schedule, polling
-     every minute for sources whose `pollIntervalMins` has elapsed).
-   - **Deploy → Pre-Deploy Command** → clear it (leave blank) — only the web
-     service needs to run migrations; running it twice is harmless but
-     redundant.
-   - **Deploy → Healthcheck Path** → clear it. The worker has no HTTP server,
-     so an HTTP healthcheck will always fail and cause restart loops.
-3. Deploy.
+Never add connection strings or secrets to Git.
 
-## 5. Seed the database (one-time)
+## Operations
 
-Seeding writes Categories/Event Types/Regions/Countries/starter Tags and the
-RSS Source list — run it once against the Railway Postgres instance from
-your local machine:
-
-```bash
-railway run --service <web-service-name> npx prisma db seed
-```
-
-(or `railway link` first, then `railway run npx prisma db seed` — either
-targets whichever `DATABASE_URL` that service has configured).
-
-## 6. Verify
-
-- Web service logs should show `✓ Ready` and successful health checks.
-- Worker service logs should show `[worker] polling N/N due sources...` on
-  its first minute tick.
-- Visit the web service's public URL (Railway assigns one under
-  **Settings → Networking → Generate Domain** if you haven't already) and
-  confirm the dashboard stream populates within the first couple of worker
-  poll cycles.
-
-## Notes
-
-- `pg_trgm` requires the Postgres role to have `CREATE EXTENSION` privilege.
-  Railway's provisioned Postgres role has this by default; if you bring your
-  own external Postgres instead, confirm the same before deploying.
-- Both services build from the same repo/commit, so redeploying one doesn't
-  redeploy the other — keep that in mind if you change worker-only or
-  web-only code and only need one service to pick it up.
+- Use `/api/health` to confirm database connectivity.
+- Review Vercel function logs after the scheduled run; the cron route records source, article, and item-error totals.
+- If a feed fails, its error message and timestamp are stored on the `Source` record and the remaining feeds continue.
+- Use Neon point-in-time restore or a new branch for recovery and investigation.

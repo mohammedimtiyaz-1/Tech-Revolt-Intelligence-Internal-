@@ -3,19 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "postinstall": "prisma generate",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "worker": "tsx watch worker/index.ts",
-    "worker:once": "tsx worker/index.ts --once",
-    "worker:prod": "tsx worker/index.ts"
+    "worker:once": "tsx worker/index.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.9.1",
     "@prisma/client": "^7.9.1",
     "next": "16.2.12",
-    "node-cron": "^4.6.0",
     "pg": "^8.22.0",
     "prisma": "^7.9.1",
     "react": "19.2.4",
