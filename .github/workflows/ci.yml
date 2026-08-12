@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, typecheck, test, and build
+    runs-on: ubuntu-latest
+    env:
+      # A harmless fallback lets forked PRs run static checks. Same-repository
+      # runs use the disposable CI Neon branch stored as a repository secret.
+      DATABASE_URL: ${{ secrets.NEON_CI_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/tech_revolt_intelligence' }}
+      NEON_CI_DATABASE_URL: ${{ secrets.NEON_CI_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Validate Prisma migrations and seed data
+        if: env.NEON_CI_DATABASE_URL != ''
+        run: |
+          npx prisma migrate deploy
+          npx prisma db seed
+      - run: npm run build
